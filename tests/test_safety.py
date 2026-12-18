@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from pretalx_mcp.config import Settings
@@ -21,18 +19,21 @@ def test_require_write_enabled_allows_when_writes_enabled() -> None:
     require_write_enabled(settings)
 
 
-def test_v1_exposes_no_write_tools() -> None:
-    tools_dir = Path(__file__).resolve().parents[1] / "src" / "pretalx_mcp" / "tools"
-    source = "\n".join(path.read_text() for path in tools_dir.glob("*.py"))
+@pytest.mark.parametrize(("read_only", "expected"), [(True, False), (False, True)])
+def test_write_tools_are_only_registered_when_writes_are_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    read_only: bool,
+    expected: bool,
+) -> None:
+    import pretalx_mcp.server as server_module
+    from pretalx_mcp.pretalx_client import PretalxClient
 
-    forbidden_names = (
-        "pretalx_create_submission",
-        "pretalx_update_submission_state",
-        "pretalx_add_submission_tag",
-        "pretalx_update_speaker_note",
-        "pretalx_create_schedule_slot",
-        "pretalx_update_schedule_slot",
+    registered: list[bool] = []
+    monkeypatch.setattr(
+        server_module, "register_write_tools", lambda *args: registered.append(True)
     )
+    settings = Settings(base_url="https://pretalx.com", read_only=read_only, _env_file=None)
 
-    for name in forbidden_names:
-        assert name not in source
+    server_module.create_server(settings, PretalxClient(settings))
+
+    assert bool(registered) is expected

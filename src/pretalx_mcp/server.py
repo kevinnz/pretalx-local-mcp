@@ -14,6 +14,7 @@ from pretalx_mcp.tools.reviews import register_review_tools
 from pretalx_mcp.tools.schedule import register_schedule_tools
 from pretalx_mcp.tools.speakers import register_speaker_tools
 from pretalx_mcp.tools.submissions import register_submission_tools
+from pretalx_mcp.tools.write import register_write_tools
 
 
 def create_server(settings: Settings, client: PretalxClient) -> FastMCP:
@@ -25,6 +26,8 @@ def create_server(settings: Settings, client: PretalxClient) -> FastMCP:
     register_speaker_tools(mcp, client, settings)
     register_schedule_tools(mcp, client, settings)
     register_review_tools(mcp, client, settings)
+    if not settings.read_only:
+        register_write_tools(mcp, client, settings)
     return mcp
 
 

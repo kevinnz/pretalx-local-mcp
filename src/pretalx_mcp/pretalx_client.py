@@ -11,6 +11,7 @@ import httpx
 
 from pretalx_mcp.config import Settings
 from pretalx_mcp.models.common import resolve_locale
+from pretalx_mcp.safety import require_write_enabled
 
 JsonObject = dict[str, Any]
 JsonArray = list[JsonObject]
@@ -65,6 +66,38 @@ class PretalxClient:
 
         url = self._build_url(path)
         payload = await self._request_json(url, params=params)
+        if isinstance(payload, (dict, list)):
+            return payload
+        msg = "Pretalx API returned an unexpected JSON payload."
+        raise PretalxClientError(msg)
+
+    async def post(
+        self,
+        path: str,
+        json: Mapping[str, Any] | None = None,
+    ) -> JsonObject | list[Any]:
+        """Perform a POST request. Refused while the server is read-only."""
+
+        return await self._write("POST", path, json)
+
+    async def patch(
+        self,
+        path: str,
+        json: Mapping[str, Any] | None = None,
+    ) -> JsonObject | list[Any]:
+        """Perform a PATCH request. Refused while the server is read-only."""
+
+        return await self._write("PATCH", path, json)
+
+    async def _write(
+        self,
+        method: str,
+        path: str,
+        json: Mapping[str, Any] | None,
+    ) -> JsonObject | list[Any]:
+        require_write_enabled(self._settings)
+        url = self._build_url(path)
+        payload = await self._request_json(url, method=method, json=dict(json or {}))
         if isinstance(payload, (dict, list)):
             return payload
         msg = "Pretalx API returned an unexpected JSON payload."
@@ -182,16 +215,25 @@ class PretalxClient:
         self,
         url: str,
         params: Mapping[str, Any] | None = None,
+        method: str = "GET",
+        json: Mapping[str, Any] | None = None,
     ) -> Any:
         client = await self._ensure_client()
         try:
-            response = await client.get(url, params=params)
+            if method == "GET":
+                response = await client.get(url, params=params)
+            else:
+                response = await client.request(method, url, params=params, json=json)
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             msg = "Connection timeout while contacting the pretalx API."
             raise PretalxClientError(msg) from exc
         except httpx.HTTPStatusError as exc:
             msg = _status_to_message(exc.response.status_code)
+            if exc.response.status_code == 400:
+                detail = exc.response.text.strip()[:500]
+                if detail:
+                    msg = f"{msg} Details: {detail}"
             raise PretalxClientError(msg) from exc
         except httpx.HTTPError as exc:
             msg = f"Failed to contact pretalx API: {exc}."

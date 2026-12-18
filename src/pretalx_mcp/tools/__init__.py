@@ -5,6 +5,7 @@ from pretalx_mcp.tools.reviews import register_review_tools
 from pretalx_mcp.tools.schedule import register_schedule_tools
 from pretalx_mcp.tools.speakers import register_speaker_tools
 from pretalx_mcp.tools.submissions import register_submission_tools
+from pretalx_mcp.tools.write import register_write_tools
 
 __all__ = [
     "register_event_tools",
@@ -12,4 +13,5 @@ __all__ = [
     "register_schedule_tools",
     "register_speaker_tools",
     "register_submission_tools",
+    "register_write_tools",
 ]
