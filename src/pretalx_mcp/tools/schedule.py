@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 
 MAX_SCHEDULE_PAGES = 10
 SCHEDULE_EXPAND = "room,submission,submission.speakers,submission.track"
+SCHEDULE_DETAIL_EXPAND = (
+    "slots.room,slots.submission,slots.submission.speakers,slots.submission.track"
+)
 
 
 @dataclass(slots=True)
@@ -222,8 +225,11 @@ async def _load_schedule_snapshot(client: PretalxClient, event_slug: str) -> Sch
         )
 
     version = _clean_text(selected.get("version")) or "latest"
+    schedule_id = _clean_text(selected.get("id"))
     try:
-        sessions_raw, endpoint_used = await _fetch_schedule_items(client, event_slug, version)
+        sessions_raw, endpoint_used = await _fetch_schedule_items(
+            client, event_slug, version, schedule_id
+        )
     except PretalxClientError as exc:
         if "not found" in str(exc).casefold():
             return ScheduleSnapshot(
@@ -235,8 +241,9 @@ async def _load_schedule_snapshot(client: PretalxClient, event_slug: str) -> Sch
                 endpoint_used=None,
                 message=(
                     f"Schedule version '{version}' exists but its sessions are not yet "
-                    "accessible (talks/slots endpoints returned 404). "
-                    "The schedule may not be published yet."
+                    "accessible (schedule and slots endpoints returned 404). "
+                    "The schedule may not be published yet, or the API token may not "
+                    "be allowed to see unreleased schedules."
                 ),
             )
         raise
@@ -283,6 +290,7 @@ async def _fetch_schedule_items(
     client: PretalxClient,
     event_slug: str,
     version: str,
+    schedule_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     first_error: PretalxClientError | None = None
 
@@ -299,6 +307,40 @@ async def _fetch_schedule_items(
             if first_error is None:
                 first_error = exc
 
+    # Documented pretalx API: the schedule itself, with its slots expanded.
+    # "wip" and "latest" are valid identifiers next to the numeric schedule id.
+    identifier = schedule_id or version
+    try:
+        detail = await client.get(
+            f"/api/events/{event_slug}/schedules/{identifier}/",
+            params={"expand": SCHEDULE_DETAIL_EXPAND},
+        )
+        slots = detail.get("slots") if isinstance(detail, dict) else None
+        if isinstance(slots, list):
+            expanded = [item for item in slots if isinstance(item, dict)]
+            if expanded or not slots:
+                return expanded, "schedule_detail"
+    except PretalxClientError as exc:
+        if first_error is None:
+            first_error = exc
+
+    # Documented pretalx API: the talk slot list, filtered to one schedule.
+    slot_params: dict[str, Any] = {"expand": SCHEDULE_EXPAND}
+    if schedule_id:
+        slot_params["schedule"] = schedule_id
+    else:
+        slot_params["schedule_version"] = version
+    try:
+        payload = await client.get_paginated(
+            f"/api/events/{event_slug}/slots/",
+            params=slot_params,
+            max_pages=MAX_SCHEDULE_PAGES,
+        )
+        return payload, "slots_list"
+    except PretalxClientError as exc:
+        if first_error is None:
+            first_error = exc
+
     if first_error is not None:
         raise first_error
 
@@ -309,7 +351,11 @@ async def _fetch_schedule_items(
 def _normalise_session(item: Mapping[str, Any]) -> dict[str, Any]:
     submission = item.get("submission") if isinstance(item.get("submission"), Mapping) else {}
 
-    title = _resolve_text(item.get("title")) or _resolve_text(submission.get("title"))
+    title = (
+        _resolve_text(item.get("title"))
+        or _resolve_text(submission.get("title"))
+        or _resolve_text(item.get("description"))
+    )
     start = _clean_text(item.get("start"))
     end = _clean_text(item.get("end"))
     room = item.get("room")

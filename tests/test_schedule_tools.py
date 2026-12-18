@@ -428,3 +428,112 @@ async def test_find_schedule_conflicts_returns_unavailable_when_no_schedules(
 
     assert result["available"] is False
     assert result["counts"]["total_conflicts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_get_schedule_reads_wip_schedule_from_schedule_detail(
+    respx_mock: respx.MockRouter,
+    schedule_tool_context: tuple[dict[str, object], PretalxClient],
+) -> None:
+    tools, _ = schedule_tool_context
+
+    respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/").mock(
+        return_value=httpx.Response(
+            200,
+            json={"count": 1, "next": None, "results": [{"id": 77, "version": "wip"}]},
+        )
+    )
+    respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/wip/talks/").mock(
+        return_value=httpx.Response(404)
+    )
+    respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/wip/slots/").mock(
+        return_value=httpx.Response(404)
+    )
+    detail = respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/77/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 77,
+                "version": "wip",
+                "slots": [
+                    {
+                        "id": 1,
+                        "start": "2027-03-04T09:00:00+01:00",
+                        "end": "2027-03-04T09:50:00+01:00",
+                        "room": {"name": {"en": "Parsenn"}},
+                        "submission": {
+                            "code": "SUB1",
+                            "title": "Keynote",
+                            "track": {"name": {"en": "Open Col"}},
+                            "speakers": [{"name": "Ada"}],
+                        },
+                    },
+                    {
+                        "id": 2,
+                        "start": "2027-03-04T12:15:00+01:00",
+                        "end": "2027-03-04T13:30:00+01:00",
+                        "room": {"name": {"en": "Parsenn"}},
+                        "submission": None,
+                        "description": {"en": "Lunch"},
+                    },
+                ],
+            },
+        )
+    )
+
+    result = await tools["pretalx_get_schedule"]()
+
+    assert detail.called
+    assert detail.calls.last.request.url.params["expand"].startswith("slots.room")
+    assert result["available"] is True
+    assert result["endpoint_used"] == "schedule_detail"
+    assert result["schedule_version"] == "wip"
+    assert [item["title"] for item in result["sessions"]] == ["Keynote", "Lunch"]
+    assert result["sessions"][0]["speakers"] == ["Ada"]
+
+
+@pytest.mark.asyncio
+async def test_get_schedule_falls_back_to_slot_list(
+    respx_mock: respx.MockRouter,
+    schedule_tool_context: tuple[dict[str, object], PretalxClient],
+) -> None:
+    tools, _ = schedule_tool_context
+
+    respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/").mock(
+        return_value=httpx.Response(
+            200,
+            json={"count": 1, "next": None, "results": [{"version": "wip"}]},
+        )
+    )
+    for legacy in ("talks", "slots"):
+        respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/wip/{legacy}/").mock(
+            return_value=httpx.Response(404)
+        )
+    respx_mock.get(f"{BASE_URL}/api/events/demo/schedules/wip/").mock(
+        return_value=httpx.Response(404)
+    )
+    slots = respx_mock.get(f"{BASE_URL}/api/events/demo/slots/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "count": 1,
+                "next": None,
+                "results": [
+                    {
+                        "id": 1,
+                        "start": "2027-03-03T09:00:00+01:00",
+                        "end": "2027-03-03T09:50:00+01:00",
+                        "room": {"name": {"en": "Pischa"}},
+                        "submission": {"code": "SUB2", "title": "Talk", "speakers": []},
+                    }
+                ],
+            },
+        )
+    )
+
+    result = await tools["pretalx_get_schedule"]()
+
+    assert slots.called
+    assert slots.calls.last.request.url.params["schedule_version"] == "wip"
+    assert result["endpoint_used"] == "slots_list"
+    assert result["session_count"] == 1
